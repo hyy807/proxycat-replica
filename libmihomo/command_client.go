@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -144,6 +147,7 @@ func (c *CommandClient) Connect(socketPath string) error {
 		return nil
 	}
 
+	pruneStaleCommandSocket(socketPath)
 	target := commandSocketTarget(socketPath)
 	conn, err := grpc.NewClient(
 		target,
@@ -390,4 +394,22 @@ func grpcMessage(err error) string {
 		return s.Message()
 	}
 	return err.Error()
+}
+
+// pruneStaleCommandSocket removes a socket file left behind by a crashed or
+// restarted extension. Without this the first dial after a restart fails with
+// "connection refused" (the file exists, nothing listens) and the host shows an
+// operation error even though the tunnel is healthy.
+func pruneStaleCommandSocket(socketPath string) {
+	if _, err := os.Stat(socketPath); err != nil {
+		return
+	}
+	conn, err := net.DialTimeout("unix", socketPath, 200*time.Millisecond)
+	if err == nil {
+		_ = conn.Close()
+		return
+	}
+	if strings.Contains(err.Error(), "connection refused") {
+		_ = os.Remove(socketPath)
+	}
 }

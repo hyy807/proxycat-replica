@@ -52,20 +52,15 @@ public enum AppConfiguration {
 
     /// App Group granted by the signing profile, so a signer that assigns its
     /// own group (e.g. `group.57234YHGTV.8FK1`) still gets a working container.
-    /// Host and extension may be signed with different profiles, so preference
-    /// goes to a group whose container actually resolves on this device.
+    ///
+    /// Selection must be *deterministic*: host app and Network Extension are
+    /// separate processes and must land on the same container, so the order is
+    /// sorted and never depends on which container happens to exist yet.
     public static let appGroupID: String = {
         if let pinned = infoString(appGroupInfoKey), !pinned.isEmpty {
             return pinned
         }
-        let granted = entitlementStrings("com.apple.security.application-groups")
-        let usable = granted.filter {
-            FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) != nil
-        }
-        if let best = usable.first(where: { $0.lowercased().contains("proxycat") }) {
-            return best
-        }
-        if let first = usable.first { return first }
+        let granted = entitlementStrings("com.apple.security.application-groups").sorted()
         if let best = granted.first(where: { $0.lowercased().contains("proxycat") }) {
             return best
         }

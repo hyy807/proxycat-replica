@@ -122,8 +122,17 @@ public enum FilePath {
     /// Extension (server) and the host app (client) compute it the
     /// same way, so they meet at the App Group container. The path
     /// stays well below sun_path's 104-byte limit.
+    ///
+    /// The extension publishes the paths it actually bound in `ipc.json`
+    /// (see `publishIPCPaths()`); the host prefers that descriptor so a
+    /// container that resolved differently can never point it at a dead
+    /// socket. `Pin` is only a hint — a missing or stale file falls back to
+    /// the deterministic default.
     public static var commandSocketPath: String {
-        sharedDirectory.appendingPathComponent(AppConfiguration.commandSocketName).path
+        if let published = ipcDescriptor["commandSocket"], !published.isEmpty {
+            return published
+        }
+        return defaultSocketPath(AppConfiguration.commandSocketName)
     }
 
     /// Path of the Unix-domain socket where mihomo's REST controller
@@ -132,7 +141,41 @@ public enum FilePath {
     /// connections, and group-delay calls without going through the
     /// loopback HTTP listener.
     public static var controllerSocketPath: String {
-        sharedDirectory.appendingPathComponent(AppConfiguration.controllerSocketName).path
+        if let published = ipcDescriptor["controllerSocket"], !published.isEmpty {
+            return published
+        }
+        return defaultSocketPath(AppConfiguration.controllerSocketName)
+    }
+
+    /// File name of the descriptor the extension writes next to the sockets.
+    public static let ipcDescriptorFileName = "ipc.json"
+
+    private static func defaultSocketPath(_ name: String) -> String {
+        sharedDirectory.appendingPathComponent(name).path
+    }
+
+    private static var ipcDescriptor: [String: String] {
+        let url = sharedDirectory.appendingPathComponent(ipcDescriptorFileName)
+        guard let data = try? Data(contentsOf: url),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String]
+        else { return [:] }
+        return dict
+    }
+
+    /// Called by the Network Extension once it knows the sandbox paths it will
+    /// actually bind, so the host app dials exactly those.
+    public static func publishIPCPaths() {
+        let payload: [String: String] = [
+            "commandSocket": defaultSocketPath(AppConfiguration.commandSocketName),
+            "controllerSocket": defaultSocketPath(AppConfiguration.controllerSocketName),
+            "appGroup": AppConfiguration.appGroupID,
+            "appBundle": AppConfiguration.appBundleID,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else { return }
+        try? data.write(
+            to: sharedDirectory.appendingPathComponent(ipcDescriptorFileName),
+            options: .atomic
+        )
     }
 
     /// Path of the shared runtime-settings JSON. The host app's

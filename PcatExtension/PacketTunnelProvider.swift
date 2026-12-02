@@ -240,6 +240,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         // Where per-session log files land for the Saved Logs UI.
         LibmihomoBridge.setLogFileDir(FilePath.logsDirectory.path)
+
+        // Publish the paths this process actually bound so the host app dials
+        // exactly them, instead of recomputing a path that may resolve into a
+        // different container.
+        FilePath.publishIPCPaths()
     }
 
     // MARK: - Network settings
