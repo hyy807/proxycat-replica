@@ -140,7 +140,8 @@ public enum AppConfiguration {
     }
 
     /// Entitlements granted by the profile embedded in this bundle.
-    static let profileEntitlements: [String: Any] = loadProfileEntitlements()
+    /// Write-once, read-only afterwards, hence `nonisolated(unsafe)`.
+    nonisolated(unsafe) static let profileEntitlements: [String: Any] = loadProfileEntitlements()
 
     private static func loadProfileEntitlements() -> [String: Any] {
         let urls = [
