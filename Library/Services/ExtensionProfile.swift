@@ -73,8 +73,24 @@ public final class ExtensionProfile {
 
     private func refreshManager() async throws -> NETunnelProviderManager? {
         let current = try await loadManagers().first
+        if let manager = current, repairProviderBundleIdentifier(on: manager) {
+            try await persist(manager)
+        }
         observe(current)
         return current
+    }
+
+    /// A re-signed build can carry a different extension bundle id than the one
+    /// stored in the already-installed VPN configuration. Rewrite the stored id
+    /// so the system resolves the extension that is actually on this device —
+    /// otherwise startVPNTunnel() fails instantly with no error surfaced.
+    @discardableResult
+    private func repairProviderBundleIdentifier(on manager: NETunnelProviderManager) -> Bool {
+        guard let proto = manager.protocolConfiguration as? NETunnelProviderProtocol else { return false }
+        guard proto.providerBundleIdentifier != AppConfiguration.extensionBundleID else { return false }
+        proto.providerBundleIdentifier = AppConfiguration.extensionBundleID
+        manager.protocolConfiguration = proto
+        return true
     }
 
     public func start() async throws {

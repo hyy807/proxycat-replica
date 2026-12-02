@@ -12,6 +12,13 @@ struct ICloudBackupSettingsView: View {
         return Form {
             Section {
                 Toggle("iCloud Sync", isOn: $iCloudBackup.isEnabled)
+                    .disabled(!AppConfiguration.hasICloudEntitlement)
+
+                if !AppConfiguration.hasICloudEntitlement {
+                    Text("当前签名未授予 iCloud 容器，iCloud 同步不可用。可改用 WebDAV 或 .maam 加密备份。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
 
                 LabeledContent("Status") {
                     HStack(spacing: 6) {

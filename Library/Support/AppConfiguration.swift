@@ -1,10 +1,144 @@
 import Foundation
+import Security
 
+/// Bundle IDs and the App Group are *derived at runtime* so the build stays
+/// signer-agnostic: whoever signs the IPA (own Xcode archive, a sideloading
+/// tool, a signing service) may hand out its own Bundle IDs, App Group and
+/// team prefix, and the app keeps working without a rebuild.
+///
+/// Resolution order for every value:
+///   1. explicit Info.plist override (signers can inject these without code)
+///   2. the value actually burned into this binary / installed bundle
+///   3. the historical `io.proxycat` defaults (source builds)
 public enum AppConfiguration {
-    public static let appGroupID = "group.io.proxycat"
-    public static let appBundleID = "io.proxycat.Pcat"
-    public static let extensionBundleID = "io.proxycat.Pcat.PcatExtension"
-    public static let iCloudContainerID = "iCloud.io.proxycat.Pcat"
+    // MARK: - Info.plist override keys
+
+    /// Optional: pin the App Group. Example value `group.ABCDE12345.proxycat`.
+    public static let appGroupInfoKey = "ProxyCatAppGroupID"
+    /// Optional: pin the Packet Tunnel extension bundle id.
+    public static let extensionBundleIDInfoKey = "ProxyCatExtensionBundleID"
+    /// Optional: pin the iCloud container id.
+    public static let iCloudContainerInfoKey = "ProxyCatICloudContainerID"
+
+    // MARK: - Derived values
+
+    /// `true` when this process is an app extension (.appex).
+    static let isExtensionProcess = Bundle.main.bundlePath.hasSuffix(".appex")
+
+    /// Bundle id of the *containing* app, even when read from an extension.
+    public static let appBundleID: String = {
+        if let pinned = infoString("CFBundleIdentifier"), !isExtensionProcess {
+            return pinned
+        }
+        guard let own = Bundle.main.bundleIdentifier else { return "io.proxycat.Pcat" }
+        guard isExtensionProcess else { return own }
+        // io.proxycat.Pcat.PcatExtension -> io.proxycat.Pcat
+        if let dot = own.lastIndex(of: ".") { return String(own[own.startIndex..<dot]) }
+        return own
+    }()
+
+    /// Bundle id of the Packet Tunnel extension actually installed in this app.
+    public static let extensionBundleID: String = {
+        if let pinned = infoString(extensionBundleIDInfoKey), !pinned.isEmpty {
+            return pinned
+        }
+        if isExtensionProcess, let own = Bundle.main.bundleIdentifier,
+           tunnelExtensionPointIdentifier(in: Bundle.main) != nil {
+            return own
+        }
+        if let found = firstPacketTunnelExtensionID() { return found }
+        return appBundleID + ".PcatExtension"
+    }()
+
+    /// App Group granted by the signing profile, so a signer that assigns its
+    /// own group (e.g. `group.57234YHGTV.8FK1`) still gets a working container.
+    public static let appGroupID: String = {
+        if let pinned = infoString(appGroupInfoKey), !pinned.isEmpty {
+            return pinned
+        }
+        let granted = entitlementStrings("com.apple.security.application-groups")
+        if let best = granted.first(where: { $0.lowercased().contains("proxycat") }) {
+            return best
+        }
+        if let first = granted.first { return first }
+        return "group.io.proxycat"
+    }()
+
+    /// iCloud container id from the profile, else the historical default.
+    public static let iCloudContainerID: String = {
+        if let pinned = infoString(iCloudContainerInfoKey), !pinned.isEmpty {
+            return pinned
+        }
+        if let granted = entitlementStrings("com.apple.developer.icloud-container-identifiers").first {
+            return granted
+        }
+        return "iCloud.\(appBundleID)"
+    }()
+
+    /// Everything the running binary was signed with, for the diagnostics pane.
+    public static var signingSnapshot: [String: String] {
+        [
+            "appBundleID": appBundleID,
+            "extensionBundleID": extensionBundleID,
+            "appGroupID": appGroupID,
+            "iCloudContainerID": iCloudContainerID,
+            "application-identifier": entitlementString("application-identifier") ?? "(none)",
+            "team-identifier": entitlementString("com.apple.developer.team-identifier") ?? "(none)",
+            "networkextension": (entitlementStrings("com.apple.developer.networking.networkextension").joined(separator: ",")).isEmpty
+                ? "(none)" : entitlementStrings("com.apple.developer.networking.networkextension").joined(separator: ","),
+            "app-groups": entitlementStrings("com.apple.security.application-groups").joined(separator: ","),
+        ]
+    }
+
+    // MARK: - Helpers
+
+    private static func infoString(_ key: String) -> String? {
+        Bundle.main.object(forInfoDictionaryKey: key) as? String
+    }
+
+    private static func firstPacketTunnelExtensionID() -> String? {
+        guard let plugins = Bundle.main.builtInPlugInsURL,
+              let items = try? FileManager.default.contentsOfDirectory(
+                at: plugins, includingPropertiesForKeys: nil
+              ) else { return nil }
+        for url in items where url.pathExtension == "appex" {
+            guard let bundle = Bundle(url: url) else { continue }
+            if tunnelExtensionPointIdentifier(in: bundle) != nil {
+                return bundle.bundleIdentifier
+            }
+        }
+        return nil
+    }
+
+    private static func tunnelExtensionPointIdentifier(in bundle: Bundle) -> String? {
+        let ext = bundle.object(forInfoDictionaryKey: "NSExtension") as? [String: Any]
+        let point = ext?["NSExtensionPointIdentifier"] as? String
+        return point == "com.apple.networkextension.packet-tunnel" ? point : nil
+    }
+
+    // MARK: - Entitlements of this process
+
+    /// `true` when the signing profile granted an iCloud container. Profiles
+    /// issued by a signing service usually do not, so the UI hides the switch.
+    public static var hasICloudEntitlement: Bool {
+        !entitlementStrings("com.apple.developer.icloud-container-identifiers").isEmpty
+    }
+
+    private static func entitlementValue(_ key: String) -> Any? {
+        guard let task = SecTaskCreateFromSelf(nil) else { return nil }
+        return SecTaskCopyValueForEntitlement(task, key as CFString, nil)
+    }
+
+    private static func entitlementString(_ key: String) -> String? {
+        entitlementValue(key) as? String
+    }
+
+    private static func entitlementStrings(_ key: String) -> [String] {
+        if let list = entitlementValue(key) as? [String] { return list }
+        if let one = entitlementValue(key) as? String { return [one] }
+        return []
+    }
+
 
     public static var supportsVPN: Bool {
         #if os(macOS)

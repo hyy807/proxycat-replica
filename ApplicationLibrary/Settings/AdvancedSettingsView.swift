@@ -7,6 +7,11 @@ struct AdvancedSettingsView: View {
 
         Form {
             Section("Diagnostics") {
+                LabeledContent("App Bundle") {
+                    Text(AppConfiguration.appBundleID)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 LabeledContent("App Group") {
                     Text(AppConfiguration.appGroupID)
                         .font(.caption)
@@ -16,6 +21,14 @@ struct AdvancedSettingsView: View {
                     Text(AppConfiguration.extensionBundleID)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+                ForEach(AppConfiguration.signingSnapshot.sorted(by: { $0.key < $1.key }), id: \.key) { key, value in
+                    LabeledContent(key) {
+                        Text(value.isEmpty ? "—" : value)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                    }
                 }
             }
 
