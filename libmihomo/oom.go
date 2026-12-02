@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/metacubex/mihomo/log"
-	smemory "github.com/metacubex/sing/common/memory"
 )
 
 // OOM watchdog for the Network Extension process.
@@ -31,7 +30,7 @@ import (
 const (
 	defaultMemoryLimit  = 40 * 1024 * 1024
 	defaultMemorySafety = 5 * 1024 * 1024
-	tunnelGCPercent     = 50
+	tunnelGCPercent     = 25
 
 	oomFastPoll = 100 * time.Millisecond
 	oomWarnPoll = 1 * time.Second
@@ -95,7 +94,7 @@ func SetMemoryLimit(limit int64) {
 // MemoryUsage returns the process phys_footprint in bytes. It is the same
 // value iOS jetsam compares to the per-process memory budget.
 func MemoryUsage() int64 {
-	return int64(smemory.Total())
+	return int64(currentFootprint())
 }
 
 // NotifyMemoryPressure asks the watchdog to check the current process footprint
@@ -118,7 +117,7 @@ func startOOMKiller() {
 
 	policy := newOOMPolicy(memoryLimit, runtime.GOOS)
 	watchdog := newOOMWatchdog(policy)
-	goLimit := policy.goMemoryLimit(smemory.Total(), goMemoryUsage())
+	goLimit := policy.goMemoryLimit(currentFootprint(), goMemoryUsage())
 	watchdog.previousMemoryLimit = runtimeDebug.SetMemoryLimit(goLimit)
 	watchdog.previousGCPercent = runtimeDebug.SetGCPercent(tunnelGCPercent)
 	killer.Store(watchdog)
@@ -167,7 +166,7 @@ func (w *oomWatchdog) updatePolicy(policy oomPolicy) {
 	w.policyMu.Lock()
 	w.policy = policy
 	w.policyMu.Unlock()
-	goLimit := policy.goMemoryLimit(smemory.Total(), goMemoryUsage())
+	goLimit := policy.goMemoryLimit(currentFootprint(), goMemoryUsage())
 	runtimeDebug.SetMemoryLimit(goLimit)
 	log.Infoln("[OOM] watchdog budget updated: limit=%dMB warn=%dMB trigger=%dMB Go=%dMB",
 		policy.limit/1024/1024,
@@ -197,7 +196,7 @@ func (w *oomWatchdog) run() {
 		case <-timer.C:
 		case <-w.wake:
 		}
-		pressure := w.evaluate(w.currentPolicy(), smemory.Total())
+		pressure := w.evaluate(w.currentPolicy(), currentFootprint())
 		interval = nextOOMInterval(interval, pressure)
 		timer.Reset(interval)
 	}
@@ -208,6 +207,18 @@ func (w *oomWatchdog) evaluate(policy oomPolicy, usage uint64) oomPressure {
 	next := policy.classify(previous, usage)
 	if next == oomPressureCritical && previous != oomPressureCritical {
 		next = respondToMemoryPressure(policy, usage)
+	} else if next == oomPressureWarning && previous == oomPressureNormal {
+		// First step into the warning band: give the pages back before the
+		// footprint reaches the trigger point. Waiting for critical is too late
+		// on iOS — jetsam can kill the extension before the next poll.
+		log.Warnln("[OOM] pressure warning: usage=%dMB/%dMB — releasing unused memory",
+			usage/1024/1024,
+			policy.limit/1024/1024,
+		)
+		runtimeDebug.FreeOSMemory()
+		if after := currentFootprint(); after > 0 && after < policy.warnAt {
+			next = policy.classify(oomPressureNormal, after)
+		}
 	}
 	w.state.Store(uint32(next))
 	return next
@@ -293,7 +304,7 @@ func respondToMemoryPressure(policy oomPolicy, usage uint64) oomPressure {
 	)
 
 	runtimeDebug.FreeOSMemory()
-	if after := smemory.Total(); after > 0 && after < policy.triggerAt {
+	if after := currentFootprint(); after > 0 && after < policy.triggerAt {
 		return policy.classify(oomPressureNormal, after)
 	}
 	if closed := CloseAllConnections(); closed > 0 {
