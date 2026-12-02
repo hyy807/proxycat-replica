@@ -30,7 +30,7 @@ import (
 const (
 	defaultMemoryLimit  = 40 * 1024 * 1024
 	defaultMemorySafety = 5 * 1024 * 1024
-	tunnelGCPercent     = 25
+	tunnelGCPercent     = 20
 
 	oomFastPoll = 100 * time.Millisecond
 	oomWarnPoll = 1 * time.Second

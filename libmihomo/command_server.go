@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	runtimeDebug "runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -376,6 +377,13 @@ func doControllerRequest(
 		return nil, err
 	}
 	defer httpResp.Body.Close()
+
+	// A delay sweep over a large subscription is the heaviest thing the NE ever
+	// does: one TLS+xhttp handshake per node, all short-lived. Return those
+	// pages as soon as the response is in hand so the next sweep starts clean.
+	if strings.Contains(strings.ToLower(u.Path), "/delay") {
+		defer runtimeDebug.FreeOSMemory()
+	}
 
 	body, err := io.ReadAll(io.LimitReader(httpResp.Body, controllerMaxMessageBytes+1))
 	if err != nil {
