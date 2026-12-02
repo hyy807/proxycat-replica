@@ -1,0 +1,102 @@
+name: iOS unsigned IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "runner label (macos-26 arm64 排队久时用 intel)"
+        required: true
+        type: choice
+        default: macos-26-intel
+        options:
+          - macos-26-intel
+          - macos-26
+          - macos-15-intel
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ios-unsigned.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 150
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: libmihomo/go.mod
+          cache-dependency-path: libmihomo/go.sum
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          cd libmihomo
+          mobile_version=$(go list -m -f '{{.Version}}' golang.org/x/mobile)
+          echo "golang.org/x/mobile@$mobile_version"
+          go install "golang.org/x/mobile/cmd/gomobile@$mobile_version" \
+                      "golang.org/x/mobile/cmd/gobind@$mobile_version"
+          gomobile init
+
+      - name: Fetch bundled resources
+        run: python3 build.py assets
+
+      - name: Build pinned mihomo core (device slice)
+        run: python3 build.py libmihomo --target device
+
+      - name: Generate Xcode project
+        run: python3 build.py project
+
+      - name: Build unsigned device app
+        run: |
+          set -o pipefail
+          xcodebuild -project ProxyCat.xcodeproj -scheme Pcat \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath build/unsigned \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf SWIFT_DEBUG_INFORMATION_FORMAT=dwarf \
+            GCC_GENERATE_DEBUGGING_SYMBOLS=NO build | tail -40
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          app="build/unsigned/Build/Products/Release-iphoneos/ProxyCat.app"
+          test -d "$app"
+          mkdir -p build/ipa/Payload
+          ditto "$app" build/ipa/Payload/ProxyCat.app
+          (cd build/ipa && ditto -c -k --keepParent Payload ../ProxyCat-iOS-unsigned.ipa)
+          shasum -a 256 build/ProxyCat-iOS-unsigned.ipa > build/ProxyCat-iOS-unsigned.ipa.sha256
+          ls -lh build/ProxyCat-iOS-unsigned.ipa
+          cat build/ProxyCat-iOS-unsigned.ipa.sha256
+          echo "--- layout ---"
+          find build/ipa/Payload/ProxyCat.app -maxdepth 3 \( -name '*.appex' -o -name 'Info.plist' -o -name 'Libmihomo*' \) | sort
+          echo "--- must be unsigned ---"
+          if find build/ipa/Payload/ProxyCat.app -name embedded.mobileprovision | grep -q .; then
+            echo "unexpected embedded profile"; exit 1
+          fi
+          echo ok
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ProxyCat-iOS-unsigned
+          path: |
+            build/ProxyCat-iOS-unsigned.ipa
+            build/ProxyCat-iOS-unsigned.ipa.sha256
+          if-no-files-found: error
