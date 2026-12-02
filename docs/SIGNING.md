@@ -36,3 +36,21 @@
 3. App Group 两个 profile 都要包含（同一个组）
 
 满足这三条，无论 Bundle ID / Team / App Group 叫什么，装上就能连。
+
+## 自签名补充：注入 `FileImportFix.dylib`（从下一版开始）
+
+自签名安装的 App 里 SwiftUI `fileImporter` 点文件没反应（代理配置的 `.yaml` / `.maam` 导入全废）。上游修复方案：把 `UIDocumentPickerViewController(forOpeningContentTypes:asCopy:)` 的 `asCopy` 强制为 `true`。
+
+- 来源：<https://github.com/huami1314/FileImportFix>（MIT）
+- 文件：`FileImportFix.dylib`，Mach-O universal（**arm64 + arm64e**），182 KB
+- sha256：`af8079044d214f6cb364d643a121bd6004341f8b1e100ed52dd7df5afb6fcb53`
+- 安装名：`/usr/lib/FileImportFix.dylib`；依赖 `UIKit` / `Foundation` / `UniformTypeIdentifiers`
+
+注入方式（签名工具侧，不需要改本仓库代码）：
+
+1. 把 `FileImportFix.dylib` 放进 `Payload/ProxyCat.app/`
+2. 给主二进制 `ProxyCat` 加 `LC_LOAD_DYLIB`（`optool install -c load -p @executable_path/FileImportFix.dylib -t ProxyCat`，或签名工具自带的注入功能）
+3. 与 App 一起重签；dylib 本身也必须签名（同一 Team，否则加载被拒）
+4. 未签名 IPA 里不要预置——由签名工具在重签阶段注入
+
+状态：build 246（`55c959e6…0461f`）及之前**未注入**；下一版修复版开始随包注入。
