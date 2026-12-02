@@ -1,5 +1,5 @@
 import Foundation
-import Security
+
 
 /// Bundle IDs and the App Group are *derived at runtime* so the build stays
 /// signer-agnostic: whoever signs the IPA (own Xcode archive, a sideloading
@@ -52,11 +52,20 @@ public enum AppConfiguration {
 
     /// App Group granted by the signing profile, so a signer that assigns its
     /// own group (e.g. `group.57234YHGTV.8FK1`) still gets a working container.
+    /// Host and extension may be signed with different profiles, so preference
+    /// goes to a group whose container actually resolves on this device.
     public static let appGroupID: String = {
         if let pinned = infoString(appGroupInfoKey), !pinned.isEmpty {
             return pinned
         }
         let granted = entitlementStrings("com.apple.security.application-groups")
+        let usable = granted.filter {
+            FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) != nil
+        }
+        if let best = usable.first(where: { $0.lowercased().contains("proxycat") }) {
+            return best
+        }
+        if let first = usable.first { return first }
         if let best = granted.first(where: { $0.lowercased().contains("proxycat") }) {
             return best
         }
@@ -117,6 +126,12 @@ public enum AppConfiguration {
     }
 
     // MARK: - Entitlements of this process
+    //
+    // The iOS public SDK exposes no SecTask* API, so the entitlements are read
+    // from the profile that signed this bundle (`embedded.mobileprovision`).
+    // That file is present in every sideloaded / enterprise / development
+    // build — exactly the ones whose IDs are assigned by the signer.
+    // App Store builds strip it; there the historical defaults hold.
 
     /// `true` when the signing profile granted an iCloud container. Profiles
     /// issued by a signing service usually do not, so the UI hides the switch.
@@ -124,18 +139,36 @@ public enum AppConfiguration {
         !entitlementStrings("com.apple.developer.icloud-container-identifiers").isEmpty
     }
 
-    private static func entitlementValue(_ key: String) -> Any? {
-        guard let task = SecTaskCreateFromSelf(nil) else { return nil }
-        return SecTaskCopyValueForEntitlement(task, key as CFString, nil)
+    /// Entitlements granted by the profile embedded in this bundle.
+    static let profileEntitlements: [String: Any] = loadProfileEntitlements()
+
+    private static func loadProfileEntitlements() -> [String: Any] {
+        let urls = [
+            Bundle.main.bundleURL.appendingPathComponent("embedded.mobileprovision"),
+            Bundle.main.bundleURL.deletingLastPathComponent()
+                .appendingPathComponent("embedded.mobileprovision"),
+        ]
+        for url in urls {
+            guard let data = try? Data(contentsOf: url) else { continue }
+            guard let open = data.range(of: Data("<?xml".utf8)),
+                  let close = data.range(of: Data("</plist>".utf8)),
+                  open.lowerBound < close.upperBound else { continue }
+            let xml = data[open.lowerBound..<close.upperBound]
+            guard let plist = try? PropertyListSerialization.propertyList(
+                from: Data(xml), options: [], format: nil
+            ) as? [String: Any] else { continue }
+            if let ents = plist["Entitlements"] as? [String: Any] { return ents }
+        }
+        return [:]
     }
 
     private static func entitlementString(_ key: String) -> String? {
-        entitlementValue(key) as? String
+        profileEntitlements[key] as? String
     }
 
     private static func entitlementStrings(_ key: String) -> [String] {
-        if let list = entitlementValue(key) as? [String] { return list }
-        if let one = entitlementValue(key) as? String { return [one] }
+        if let list = profileEntitlements[key] as? [String] { return list }
+        if let one = profileEntitlements[key] as? String { return [one] }
         return []
     }
 
