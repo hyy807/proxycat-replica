@@ -336,6 +336,18 @@ var heapDumped atomic.Bool
 // dumpHeapSummary writes an aggregated heap profile into the log: which call
 // sites still hold memory after a forced GC. That separates a real leak (a site
 // keeps growing) from fragmentation or GC lag.
+func dumpProfile(b *strings.Builder, tag string) {
+	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
+	if len(lines) > 60 {
+		lines = lines[:60]
+	}
+	log.Infoln("[%s] begin", tag)
+	for _, line := range lines {
+		log.Infoln("[%s] %s", tag, line)
+	}
+	log.Infoln("[%s] end", tag)
+}
+
 func dumpHeapSummary() {
 	runtime.GC()
 	var b strings.Builder
@@ -343,13 +355,12 @@ func dumpHeapSummary() {
 		log.Warnln("[HEAP] profile failed: %v", err)
 		return
 	}
-	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
-	if len(lines) > 70 {
-		lines = lines[:70]
+	dumpProfile(&b, "HEAP")
+
+	// alloc_space names the churn instead of the survivors: on the last profile
+	// the heap held 140KB while 31.6MB had been allocated since start.
+	var a strings.Builder
+	if err := pprof.Lookup("allocs").WriteTo(&a, 1); err == nil {
+		dumpProfile(&a, "ALLOC")
 	}
-	log.Infoln("[HEAP] begin")
-	for _, line := range lines {
-		log.Infoln("[HEAP] %s", line)
-	}
-	log.Infoln("[HEAP] end")
 }
