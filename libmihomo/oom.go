@@ -19,8 +19,10 @@ import (
 // iOS jetsam compares a process' phys_footprint against an undocumented
 // per-process budget. Swift estimates that budget as
 // resident + os_proc_available_memory() at tunnel start and passes it through
-// SetMemoryLimit. On iOS, cap that estimate at 40 MiB to leave room for
-// allocation spikes when the system budget is higher. The Go side then:
+// SetMemoryLimit. On iOS, cap that estimate at 48 MiB: the device reports
+// resident + os_proc_available_memory ≈ 52 MiB, and at 40 MiB the extension was
+// tripping its own trigger and closing every connection during normal browsing,
+// which the user experiences as the tunnel dropping by itself. The Go side then:
 //
 //  1. Configure a soft runtime memory limit before the trigger point so GC
 //     starts working harder before jetsam.
@@ -30,7 +32,7 @@ import (
 //     again before dropping tracked connections.
 
 const (
-	defaultMemoryLimit  = 40 * 1024 * 1024
+	defaultMemoryLimit  = 48 * 1024 * 1024
 	defaultMemorySafety = 5 * 1024 * 1024
 	tunnelGCPercent     = 50
 
@@ -67,6 +69,8 @@ type oomWatchdog struct {
 
 	previousMemoryLimit int64
 	previousGCPercent   int
+	lastLoggedLimit     uint64
+	lastLoggedGo        int64
 }
 
 var (
@@ -170,6 +174,10 @@ func (w *oomWatchdog) updatePolicy(policy oomPolicy) {
 	w.policyMu.Unlock()
 	goLimit := policy.goMemoryLimit(currentFootprint(), goMemoryUsage())
 	runtimeDebug.SetMemoryLimit(goLimit)
+	if w.lastLoggedLimit == policy.limit && w.lastLoggedGo == goLimit {
+		return
+	}
+	w.lastLoggedLimit, w.lastLoggedGo = policy.limit, goLimit
 	log.Infoln("[OOM] watchdog budget updated: limit=%dMB warn=%dMB trigger=%dMB Go=%dMB",
 		policy.limit/1024/1024,
 		policy.warnAt/1024/1024,
@@ -313,12 +321,18 @@ func respondToMemoryPressure(policy oomPolicy, usage uint64) oomPressure {
 	)
 
 	runtimeDebug.FreeOSMemory()
-	if after := currentFootprint(); after > 0 && after < policy.triggerAt {
+	after := currentFootprint()
+	log.Warnln("[OOM] after release: %dMB/%dMB", after/1024/1024, policy.limit/1024/1024)
+	if after > 0 && after < policy.triggerAt {
 		return policy.classify(oomPressureNormal, after)
 	}
+	// Only shed connections when releasing pages was not enough, and say how
+	// much it actually bought us — closing connections is user-visible
+	// (downloads stop, browsing stalls), so it must earn its keep.
 	if closed := CloseAllConnections(); closed > 0 {
-		log.Warnln("[OOM] closed %d active connections", closed)
 		runtimeDebug.FreeOSMemory()
+		log.Warnln("[OOM] released pages were not enough: closed %d connections, now %dMB/%dMB",
+			closed, currentFootprint()/1024/1024, policy.limit/1024/1024)
 	}
 	return oomPressureCritical
 }
