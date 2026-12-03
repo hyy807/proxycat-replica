@@ -255,6 +255,14 @@ func newOOMPolicy(limit int64, platform string) oomPolicy {
 func (p oomPolicy) goMemoryLimit(footprint, goUsage uint64) int64 {
 	native := saturatingSub(footprint, goUsage)
 	target := saturatingSub(p.warnAt, native)
+	// Hard ceiling: never let the Go runtime plan for more than half the
+	// budget. `warnAt - native` alone allowed a 37MB soft limit on a 48MB
+	// budget, so the runtime happily sat at 37MB and every delay/health-check
+	// sweep pushed the process past the trigger. Live heap here is ~14MB, so
+	// half the budget is plenty of slack for GC to work with.
+	if ceiling := p.limit * 55 / 100; target > ceiling {
+		target = ceiling
+	}
 	return int64(max(target, min(goUsage, p.warnAt)))
 }
 
