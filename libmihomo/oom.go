@@ -223,6 +223,17 @@ func (w *oomWatchdog) run() {
 				runtime.NumGoroutine(),
 				openConnectionCount(),
 			)
+			// 拆开看：heap 内的对象 vs 运行时开销（span/栈/GC 元数据），
+			// 这两类的处理方式完全不同。
+			log.Infoln("[MEM2] inuse=%dMB idle=%dMB released=%dMB stack=%dMB span=%dMB gc=%dMB other=%dMB",
+				ms.HeapInuse/1024/1024,
+				ms.HeapIdle/1024/1024,
+				ms.HeapReleased/1024/1024,
+				ms.StackInuse/1024/1024,
+				ms.MSpanInuse/1024/1024,
+				ms.GCSys/1024/1024,
+				ms.OtherSys/1024/1024,
+			)
 		}
 		timer.Reset(interval)
 	}
@@ -320,20 +331,16 @@ func respondToMemoryPressure(policy oomPolicy, usage uint64) oomPressure {
 		policy.limit/1024/1024,
 	)
 
+	logTopAllocators(6, policy.limit)
 	runtimeDebug.FreeOSMemory()
 	after := currentFootprint()
 	log.Warnln("[OOM] after release: %dMB/%dMB", after/1024/1024, policy.limit/1024/1024)
 	if after > 0 && after < policy.triggerAt {
 		return policy.classify(oomPressureNormal, after)
 	}
-	// Only shed connections when releasing pages was not enough, and say how
-	// much it actually bought us — closing connections is user-visible
-	// (downloads stop, browsing stalls), so it must earn its keep.
-	if closed := CloseAllConnections(); closed > 0 {
-		runtimeDebug.FreeOSMemory()
-		log.Warnln("[OOM] released pages were not enough: closed %d connections, now %dMB/%dMB",
-			closed, currentFootprint()/1024/1024, policy.limit/1024/1024)
-	}
+	// Deliberately no connection shedding: closing the user's connections is a
+	// visible break in traffic (downloads stop, browsing stalls) and it hid the
+	// real problem instead of fixing it. Keep reporting so growth stays honest.
 	return oomPressureCritical
 }
 
