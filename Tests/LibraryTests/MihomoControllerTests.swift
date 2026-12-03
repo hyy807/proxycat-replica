@@ -109,8 +109,9 @@ import Testing
                 if request.path.hasPrefix("/group/Choice/delay?") {
                     return .init(status: 200, body: Data(#"{"Auto/Group":53}"#.utf8))
                 }
-                // 逐节点探测：组测试现在自己按成员调 /proxies/{name}/delay
-                if request.path.hasPrefix("/proxies/Auto%2FGroup/delay?") {
+                // 逐节点探测：组测试现在自己按成员调 /proxies/{name}/delay。
+                // 组本身作为成员出现时走的是嵌套组名，所以对任意 delay 路由都给同一答案。
+                if request.path.contains("/delay?") && !request.path.contains("/group/") {
                     return .init(status: 200, body: Data(#"{"delay":53}"#.utf8))
                 }
                 if request.path.contains("/healthcheck?") {
