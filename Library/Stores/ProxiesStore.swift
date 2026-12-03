@@ -158,6 +158,9 @@ public final class ProxiesStore {
         try? await controller.closeConnection(id: id)
     }
 
+    /// 逐节点探测而不是一次性 `group/{name}/delay`：每测完一个就写进
+    /// `probeResults`，界面立刻能显示出来，不用等 121 个全测完。
+    /// 并发固定 3，和内核侧的上限一致，避免又一次把扩展顶爆。
     public func testGroup(_ group: Proxy) async {
         guard !routingChanges.contains(group.name), groupTesting.insert(group.name).inserted else { return }
         let generation = self.generation
@@ -165,24 +168,60 @@ public final class ProxiesStore {
             if generation == self.generation { groupTesting.remove(group.name) }
         }
         let options = groupProbe(group)
-        do {
-            let delays = try await controller.groupDelay(
-                name: group.name, url: options.url, timeoutMs: options.timeout, expectedStatus: options.expected
-            )
-            guard generation == self.generation else { return }
+        let members = uniqueNames(group.all ?? []).filter { $0 != group.name }
+        guard !members.isEmpty else {
             await refresh()
-            guard generation == self.generation else { return }
-            for (name, delay) in delays where delay > 0 {
-                let node = resolvedNodeName(name)
-                probeResults[node, default: [:]][options.url] = delay
-            }
-        } catch {
-            guard generation == self.generation else { return }
-            // Mihomo clears a pin when it starts a group test, even if the probe times out.
-            await refresh()
-            guard generation == self.generation else { return }
-            loadError = error.localizedDescription
+            return
         }
+
+        let limit = 3
+        await withTaskGroup(of: (String, Int?).self) { tasks in
+            var next = 0
+            while next < min(limit, members.count) {
+                let name = members[next]
+                next += 1
+                markNodeTesting(name, active: true)
+                tasks.addTask { (name, await self.probeDelay(name, options: options)) }
+            }
+            for await (name, delay) in tasks {
+                guard generation == self.generation else {
+                    tasks.cancelAll()
+                    return
+                }
+                markNodeTesting(name, active: false)
+                if let delay, delay > 0 {
+                    let node = resolvedNodeName(name)
+                    probeResults[node, default: [:]][options.url] = delay
+                }
+                if next < members.count {
+                    let queued = members[next]
+                    next += 1
+                    markNodeTesting(queued, active: true)
+                    tasks.addTask { (queued, await self.probeDelay(queued, options: options)) }
+                }
+            }
+        }
+        guard generation == self.generation else { return }
+        await refresh()
+        guard generation == self.generation else { return }
+    }
+
+    /// 单个节点的"测试中"标记，测完即清，不用等整组结束。
+    private func markNodeTesting(_ name: String, active: Bool) {
+        let resolved = resolvedNodeName(name)
+        let address = NodeAddress(name: resolved, provider: providerByNode[resolved])
+        if active {
+            testingNodes.insert(address)
+        } else {
+            testingNodes.remove(address)
+        }
+    }
+
+    /// 单节点探测，失败返回 nil（界面保持上一次结果）。
+    private func probeDelay(_ name: String, options: Probe) async -> Int? {
+        try? await controller.proxyDelay(
+            name: name, url: options.url, timeoutMs: options.timeout, expectedStatus: options.expected
+        )
     }
 
     public func testNode(_ name: String, in group: Proxy) async {
