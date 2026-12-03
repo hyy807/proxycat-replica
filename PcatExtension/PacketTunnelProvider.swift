@@ -36,25 +36,26 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// 打开的会话日志 fd，供崩溃信号处理器直接写入（不能走 logger，它不自持）。
     private var sessionLogPath: String?
 
+    /// 按 rawValue 映射，避免不同 SDK 里枚举成员增减导致编译失败。
     static func describe(_ reason: NEProviderStopReason) -> String {
-        switch reason {
-        case .none: return "none"
-        case .userInitiated: return "userInitiated"
-        case .providerFailed: return "providerFailed"
-        case .noNetworkAvailable: return "noNetworkAvailable"
-        case .unrecoverableNetworkChange: return "unrecoverableNetworkChange"
-        case .providerDisabled: return "providerDisabled"
-        case .authenticationCanceled: return "authenticationCanceled"
-        case .configurationFailed: return "configurationFailed"
-        case .idleTimeout: return "idleTimeout"
-        case .configurationRemoved: return "configurationRemoved"
-        case .superseded: return "superseded"
-        case .userLogout: return "userLogout"
-        case .userSwitch: return "userSwitch"
-        case .connectionFailed: return "connectionFailed"
-        case .sleep: return "sleep"
-        case .appUpdate: return "appUpdate"
-        @unknown default: return "unknown(\(reason.rawValue))"
+        switch reason.rawValue {
+        case 0: return "none"
+        case 1: return "userInitiated"
+        case 2: return "providerFailed"
+        case 3: return "noNetworkAvailable"
+        case 4: return "unrecoverableNetworkChange"
+        case 5: return "providerDisabled"
+        case 6: return "authenticationCanceled"
+        case 7: return "configurationFailed"
+        case 8: return "idleTimeout"
+        case 9: return "configurationRemoved"
+        case 10: return "superseded"
+        case 11: return "userLogout"
+        case 12: return "userSwitch"
+        case 13: return "connectionFailed"
+        case 14: return "sleep"
+        case 15: return "appUpdate"
+        default: return "unknown(\(reason.rawValue))"
         }
     }
 
