@@ -192,6 +192,7 @@ func (w *oomWatchdog) run() {
 	defer timer.Stop()
 
 	interval := oomFastPoll
+	var lastTrace time.Time
 	for {
 		select {
 		case <-w.ctx.Done():
@@ -199,8 +200,23 @@ func (w *oomWatchdog) run() {
 		case <-timer.C:
 		case <-w.wake:
 		}
-		pressure := w.evaluate(w.currentPolicy(), currentFootprint())
+		footprint := currentFootprint()
+		pressure := w.evaluate(w.currentPolicy(), footprint)
 		interval = nextOOMInterval(interval, pressure)
+		// Growth curve for leak hunting: footprint, Go heap and goroutine count
+		// together distinguish "live objects piling up" from "GC not running".
+		if time.Since(lastTrace) >= 5*time.Second {
+			lastTrace = time.Now()
+			var ms runtime.MemStats
+			runtime.ReadMemStats(&ms)
+			log.Infoln("[MEM] footprint=%dMB go=%dMB heap=%dMB goroutines=%d conns=%d",
+				footprint/1024/1024,
+				goMemoryUsage()/1024/1024,
+				ms.HeapAlloc/1024/1024,
+				runtime.NumGoroutine(),
+				openConnectionCount(),
+			)
+		}
 		timer.Reset(interval)
 	}
 }

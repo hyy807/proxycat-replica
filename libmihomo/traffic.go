@@ -54,3 +54,18 @@ func CloseAllConnections() int {
 	})
 	return count
 }
+
+// openConnectionCount reports how many trackers mihomo currently holds. Paired
+// with the footprint trace it separates "connections piling up" from "heap".
+func openConnectionCount() int64 {
+	mgr := statistic.DefaultManager
+	if mgr == nil {
+		return 0
+	}
+	var n int64
+	mgr.Range(func(statistic.Tracker) bool {
+		n++
+		return true
+	})
+	return n
+}
