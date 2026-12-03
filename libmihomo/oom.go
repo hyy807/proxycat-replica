@@ -17,8 +17,11 @@ import (
 // iOS jetsam compares a process' phys_footprint against an undocumented
 // per-process budget. Swift estimates that budget as
 // resident + os_proc_available_memory() at tunnel start and passes it through
-// SetMemoryLimit. On iOS, cap that estimate at 40 MiB to leave room for
-// allocation spikes when the system budget is higher. The Go side then:
+// SetMemoryLimit. On iOS, cap that estimate at 48 MiB to leave room for
+// allocation spikes when the system budget is higher. The device reports
+// ~52 MiB of headroom (resident + os_proc_available_memory), and killing our
+// own connections at 35 MiB was throwing away a working tunnel: live heap is
+// only ~14 MiB, the rest is runtime span/stack overhead that never shrinks. The Go side then:
 //
 //  1. Configure a soft runtime memory limit before the trigger point so GC
 //     starts working harder before jetsam.
@@ -28,7 +31,7 @@ import (
 //     again before dropping tracked connections.
 
 const (
-	defaultMemoryLimit  = 40 * 1024 * 1024
+	defaultMemoryLimit  = 48 * 1024 * 1024
 	defaultMemorySafety = 5 * 1024 * 1024
 	tunnelGCPercent     = 20
 
