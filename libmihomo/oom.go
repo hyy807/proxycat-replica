@@ -19,11 +19,8 @@ import (
 // iOS jetsam compares a process' phys_footprint against an undocumented
 // per-process budget. Swift estimates that budget as
 // resident + os_proc_available_memory() at tunnel start and passes it through
-// SetMemoryLimit. On iOS, cap that estimate at 48 MiB to leave room for
-// allocation spikes when the system budget is higher. The device reports
-// ~52 MiB of headroom (resident + os_proc_available_memory), and killing our
-// own connections at 35 MiB was throwing away a working tunnel: live heap is
-// only ~14 MiB, the rest is runtime span/stack overhead that never shrinks. The Go side then:
+// SetMemoryLimit. On iOS, cap that estimate at 40 MiB to leave room for
+// allocation spikes when the system budget is higher. The Go side then:
 //
 //  1. Configure a soft runtime memory limit before the trigger point so GC
 //     starts working harder before jetsam.
@@ -33,9 +30,9 @@ import (
 //     again before dropping tracked connections.
 
 const (
-	defaultMemoryLimit  = 48 * 1024 * 1024
+	defaultMemoryLimit  = 40 * 1024 * 1024
 	defaultMemorySafety = 5 * 1024 * 1024
-	tunnelGCPercent     = 20
+	tunnelGCPercent     = 50
 
 	oomFastPoll = 100 * time.Millisecond
 	oomWarnPoll = 1 * time.Second
@@ -207,9 +204,6 @@ func (w *oomWatchdog) run() {
 		interval = nextOOMInterval(interval, pressure)
 		// Growth curve for leak hunting: footprint, Go heap and goroutine count
 		// together distinguish "live objects piling up" from "GC not running".
-		if footprint >= 36*1024*1024 && heapDumped.CompareAndSwap(false, true) {
-			dumpHeapSummary()
-		}
 		if time.Since(lastTrace) >= 5*time.Second {
 			lastTrace = time.Now()
 			var ms runtime.MemStats
@@ -231,18 +225,6 @@ func (w *oomWatchdog) evaluate(policy oomPolicy, usage uint64) oomPressure {
 	next := policy.classify(previous, usage)
 	if next == oomPressureCritical && previous != oomPressureCritical {
 		next = respondToMemoryPressure(policy, usage)
-	} else if next == oomPressureWarning && previous == oomPressureNormal {
-		// First step into the warning band: give the pages back before the
-		// footprint reaches the trigger point. Waiting for critical is too late
-		// on iOS — jetsam can kill the extension before the next poll.
-		log.Warnln("[OOM] pressure warning: usage=%dMB/%dMB — releasing unused memory",
-			usage/1024/1024,
-			policy.limit/1024/1024,
-		)
-		runtimeDebug.FreeOSMemory()
-		if after := currentFootprint(); after > 0 && after < policy.warnAt {
-			next = policy.classify(oomPressureNormal, after)
-		}
 	}
 	w.state.Store(uint32(next))
 	return next
@@ -276,14 +258,6 @@ func newOOMPolicy(limit int64, platform string) oomPolicy {
 func (p oomPolicy) goMemoryLimit(footprint, goUsage uint64) int64 {
 	native := saturatingSub(footprint, goUsage)
 	target := saturatingSub(p.warnAt, native)
-	// Hard ceiling: never let the Go runtime plan for more than half the
-	// budget. `warnAt - native` alone allowed a 37MB soft limit on a 48MB
-	// budget, so the runtime happily sat at 37MB and every delay/health-check
-	// sweep pushed the process past the trigger. Live heap here is ~14MB, so
-	// half the budget is plenty of slack for GC to work with.
-	if ceiling := p.limit * 55 / 100; target > ceiling {
-		target = ceiling
-	}
 	return int64(max(target, min(goUsage, p.warnAt)))
 }
 
@@ -330,6 +304,9 @@ func nextOOMInterval(current time.Duration, pressure oomPressure) time.Duration 
 }
 
 func respondToMemoryPressure(policy oomPolicy, usage uint64) oomPressure {
+	if heapDumped.CompareAndSwap(false, true) {
+		dumpHeapSummary()
+	}
 	log.Warnln("[OOM] pressure critical: usage=%dMB/%dMB — releasing unused memory",
 		usage/1024/1024,
 		policy.limit/1024/1024,

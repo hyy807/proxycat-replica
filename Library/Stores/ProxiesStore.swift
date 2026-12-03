@@ -174,7 +174,7 @@ public final class ProxiesStore {
             return
         }
 
-        let limit = 2
+        let limit = 3
         await withTaskGroup(of: (String, Int?).self) { tasks in
             var next = 0
             while next < min(limit, members.count) {
@@ -189,9 +189,6 @@ public final class ProxiesStore {
                     return
                 }
                 markNodeTesting(name, active: false)
-                // 每条 x365 连接会挂住 ~1.5MB 的 h2/TLS 缓冲（实测 heap 24MB / 15 条），
-                // 探测之间留一点空隙，让上一条连接和缓冲真正被释放再开下一条。
-                try? await Task.sleep(for: .milliseconds(120))
                 if let delay, delay > 0 {
                     let node = resolvedNodeName(name)
                     probeResults[node, default: [:]][options.url] = delay
