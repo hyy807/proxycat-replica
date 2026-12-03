@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Library
 #if os(iOS)
@@ -18,6 +19,9 @@ import WidgetKit
 /// no IPC ever carries it — mihomo here always emits every event,
 /// the host filters before display. This type owns no business logic
 /// of its own.
+/// 崩溃信号处理器专用的文件描述符：信号处理里只能碰全局量和 async-signal-safe 调用。
+private var crashFD: Int32 = -1
+
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private static let logger = ProxyCatLogger(subsystem: "io.proxycat.Pcat.PcatExtension", category: "PTP")
 
@@ -28,6 +32,31 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private lazy var pathMonitor = NetworkPathMonitor(logger: Self.logger)
 
     // MARK: - Lifecycle
+
+    /// 打开的会话日志 fd，供崩溃信号处理器直接写入（不能走 logger，它不自持）。
+    private var sessionLogPath: String?
+
+    static func describe(_ reason: NEProviderStopReason) -> String {
+        switch reason {
+        case .none: return "none"
+        case .userInitiated: return "userInitiated"
+        case .providerFailed: return "providerFailed"
+        case .noNetworkAvailable: return "noNetworkAvailable"
+        case .unrecoverableNetworkChange: return "unrecoverableNetworkChange"
+        case .providerDisabled: return "providerDisabled"
+        case .authenticationCanceled: return "authenticationCanceled"
+        case .configurationFailed: return "configurationFailed"
+        case .idleTimeout: return "idleTimeout"
+        case .configurationRemoved: return "configurationRemoved"
+        case .superseded: return "superseded"
+        case .userLogout: return "userLogout"
+        case .userSwitch: return "userSwitch"
+        case .connectionFailed: return "connectionFailed"
+        case .sleep: return "sleep"
+        case .appUpdate: return "appUpdate"
+        @unknown default: return "unknown(\(reason.rawValue))"
+        }
+    }
 
     override func startTunnel(options _: [String: NSObject]?) async throws {
         startProxyCatLogFile()
@@ -152,7 +181,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func stopTunnel(with reason: NEProviderStopReason) async {
-        Self.logger.info("stopTunnel reason=\(reason.rawValue)")
+        Self.logger.info("stopTunnel reason=\(reason.rawValue) (\(Self.describe(reason)))")
         tearDownTunnelResources()
     }
 
@@ -202,9 +231,31 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         do {
             let logPath = try ProxyCatLogPersistence.shared.start(directory: FilePath.logsDirectory)
             Self.logger.info("proxycat session log = \(logPath)")
+            sessionLogPath = logPath
+            installCrashBreadcrumbs(path: logPath)
         } catch {
             Self.logger.warning("could not open proxycat session log: \(error.localizedDescription)")
         }
+    }
+
+    /// iOS gives a Network Extension no crash report when the process is killed
+    /// by a signal: the tunnel just disappears and iOS restarts it. These
+    /// handlers append one line to the same session log the user can open in
+    /// the app, so the next "it just disconnected" has a cause attached.
+    private func installCrashBreadcrumbs(path: String) {
+        guard crashFD < 0 else { return }
+        crashFD = open(path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        guard crashFD >= 0 else { return }
+        for sig in [SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE, SIGSYS] {
+            signal(sig) { received in
+                let line = "=== CRASH signal \(received) — extension killed by signal ===\n"
+                line.withCString { _ = write(crashFD, $0, strlen($0)) }
+                signal(received, SIG_DFL)
+                raise(received)
+            }
+        }
+        let note = "crash breadcrumbs armed (signals ABRT/SEGV/BUS/ILL/TRAP/FPE/SYS)\n"
+        note.withCString { _ = write(crashFD, $0, strlen($0)) }
     }
 
     /// Sets every path the Go core needs before Start. Idempotent — safe
