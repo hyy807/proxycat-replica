@@ -5,6 +5,8 @@ import (
 	"runtime"
 	runtimeDebug "runtime/debug"
 	"runtime/metrics"
+	"runtime/pprof"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -205,6 +207,9 @@ func (w *oomWatchdog) run() {
 		interval = nextOOMInterval(interval, pressure)
 		// Growth curve for leak hunting: footprint, Go heap and goroutine count
 		// together distinguish "live objects piling up" from "GC not running".
+		if footprint >= 36*1024*1024 && heapDumped.CompareAndSwap(false, true) {
+			dumpHeapSummary()
+		}
 		if time.Since(lastTrace) >= 5*time.Second {
 			lastTrace = time.Now()
 			var ms runtime.MemStats
@@ -346,4 +351,28 @@ func saturatingSub(a, b uint64) uint64 {
 		return 0
 	}
 	return a - b
+}
+
+// heapDumped guards the one-shot heap summary per process.
+var heapDumped atomic.Bool
+
+// dumpHeapSummary writes an aggregated heap profile into the log: which call
+// sites still hold memory after a forced GC. That separates a real leak (a site
+// keeps growing) from fragmentation or GC lag.
+func dumpHeapSummary() {
+	runtime.GC()
+	var b strings.Builder
+	if err := pprof.Lookup("heap").WriteTo(&b, 1); err != nil {
+		log.Warnln("[HEAP] profile failed: %v", err)
+		return
+	}
+	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
+	if len(lines) > 70 {
+		lines = lines[:70]
+	}
+	log.Infoln("[HEAP] begin")
+	for _, line := range lines {
+		log.Infoln("[HEAP] %s", line)
+	}
+	log.Infoln("[HEAP] end")
 }
