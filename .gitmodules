@@ -1,4 +1,4 @@
 [submodule "mihomo"]
 	path = mihomo
-	url = https://github.com/MMitsuha/mihomo.git
-	branch = Meta
+	url = https://github.com/hyy807/mihomo-proxycat.git
+	branch = mogai
